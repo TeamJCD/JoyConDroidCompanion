@@ -71,6 +71,25 @@ def _resolve_cfi_slot(ws, idx):
             return idx + imm26
     return idx
 
+# ── Entry point with pointer authentication ─────────────────────────────────
+#
+# PACIASP may precede SCS_SAVE (optionally with the stack allocation in
+# between). The entry is then the PACIASP — hooking at SCS_SAVE would skip the
+# signing and crash in the epilogue's AUTIASP. Mirrors scs_fn_entry() in
+# src/shim.h.
+
+SCS_SAVE_INSN      = 0xf800865e
+PACIASP_INSN       = 0xd503233f
+PAC_ENTRY_LOOKBACK = 4
+
+def _scs_fn_entry(ws, scs):
+    for k in range(scs - 1, max(scs - 1 - PAC_ENTRY_LOOKBACK, -1), -1):
+        if ws[k] == PACIASP_INSN:
+            return k
+        if _is_terminator(ws[k]) or (ws[k] & 0xFC000000) == 0x94000000:  # BL
+            break
+    return scs
+
 # ── Hook 1: btsnd_hcic_write_dev_class (CoD) ────────────────────────────────
 #
 # Pattern: MOVZ wX, #0x0C24  (HCI opcode Write_Class_of_Device)
@@ -88,7 +107,6 @@ def _resolve_cfi_slot(ws, idx):
 
 MOVZ_HCI_COD_MASK   = 0xFFFFFFE0
 MOVZ_HCI_COD_VAL    = 0x52818480
-SCS_SAVE_INSN       = 0xf800865e
 MAX_COD_HOOKS       = 4
 MAX_COD_PTR_HOOKS   = 2
 COD_PTR_SCAN_WINDOW = 200
@@ -145,7 +163,8 @@ def find_cod_fns(ws, vaddr):
             continue
         for j in range(i, max(i - 256, -1), -1):
             if ws[j] == SCS_SAVE_INSN:
-                fn_va = vaddr + j * 4
+                entry = _scs_fn_entry(ws, j)
+                fn_va = vaddr + entry * 4
                 if fn_va not in seen:
                     seen.add(fn_va)
                     if _cod_fn_takes_ptr_arg(ws, j):
@@ -154,7 +173,7 @@ def find_cod_fns(ws, vaddr):
                         kind = "raw"
                     else:
                         kind = "skip"
-                    results.append((fn_va, i - j, kind))
+                    results.append((fn_va, i - entry, kind))
                 break
         else:
             # No SCS_SAVE: plain (non-SCS) stack. Only accept the MOVZ if the
@@ -221,7 +240,24 @@ ADD_IMM_MASK  = 0xFFC00000
 ADD_IMM_VAL   = 0x91000000
 BD_NAME_LEN   = 248
 
-def _decode_adrp_add(ws, a, vaddr):
+ADRP_ADD_MAX_GAP = 4
+
+def _find_adrp_add(ws, a, limit):
+    """Index of the ADD Xd,Xd,#imm completing the ADRP Xd at `a`, or None.
+    Unrelated instructions may sit in between; the first one naming Xd as its
+    destination must be that ADD."""
+    rd = ws[a] & 0x1F
+    for k in range(a + 1, min(a + 1 + ADRP_ADD_MAX_GAP, limit)):
+        if (ws[k] & BL_MASK) == BL_VAL:
+            return None
+        if (ws[k] & 0x1F) != rd:
+            continue
+        if (ws[k] & ADD_IMM_MASK) == ADD_IMM_VAL and (ws[k] >> 5) & 0x1F == rd:
+            return k
+        return None
+    return None
+
+def _decode_adrp_add(ws, a, add_idx, vaddr):
     insn   = ws[a]
     immlo  = (insn >> 29) & 0x3
     immhi  = (insn >> 5)  & 0x7FFFF
@@ -229,7 +265,7 @@ def _decode_adrp_add(ws, a, vaddr):
     imm21s = imm21u - (1 << 21) if imm21u & (1 << 20) else imm21u
     pc     = vaddr + a * 4
     page   = (pc & ~0xFFF) + (imm21s << 12)
-    add    = ws[a + 1]
+    add    = ws[add_idx]
     imm12  = (add >> 10) & 0xFFF
     if add & (1 << 22):
         imm12 <<= 12
@@ -312,7 +348,7 @@ def find_bond_fn_by_setter_shape(ws, vaddr):
                if ws[p] == SCS_SAVE_INSN and _check_setter_candidate(ws, p, n, vaddr) is not None]
     if len(matches) != 1:
         return None
-    return vaddr + matches[0] * 4
+    return vaddr + _scs_fn_entry(ws, matches[0]) * 4
 
 def find_bond_fn(ws, vaddr, exec_sz):
     exec_end = vaddr + exec_sz
@@ -364,13 +400,13 @@ def find_bond_fn(ws, vaddr, exec_sz):
             # ADRP+ADD's destination register must match the STRB's base
             # register — otherwise this pair isn't the one feeding that STRB.
             bond_ptr = None
-            for a in range(max(i, q - 16), q - 1):
+            for a in range(max(i, q - 16), strb_idx):
                 if ((ws[a] & ADRP_MASK) == ADRP_VAL and
-                        (ws[a + 1] & ADD_IMM_MASK) == ADD_IMM_VAL and
-                        (ws[a] & 0x1F) == strb_rn):
+                        (ws[a] & 0x1F) == strb_rn and
+                        (add_idx := _find_adrp_add(ws, a, strb_idx)) is not None):
                     # The STRB may address a field inside the struct
                     # (pairing_cb.bond_type at +imm12), not its base.
-                    bond_ptr = (_decode_adrp_add(ws, a, vaddr)
+                    bond_ptr = (_decode_adrp_add(ws, a, add_idx, vaddr)
                                 + ((ws[strb_idx] >> 10) & 0xFFF))
                     break
 
@@ -432,7 +468,8 @@ BFI_8_8_VAL   = 0x33181C00     # BFI Wd,Wn,#8,#8
 
 def _mc_resolve_target(ws, idx, n):
     """Return the hookable body index for a call target, or None. Follows a
-    CFI jump-table slot and accepts SCS(+BTI) or plain frame prologues."""
+    CFI jump-table slot and accepts SCS (+BTI/PACIASP) or plain frame
+    prologues."""
     idx = _resolve_cfi_slot(ws, idx)
     if idx < 0 or idx + 1 >= n:
         return None
@@ -440,6 +477,10 @@ def _mc_resolve_target(ws, idx, n):
         return idx
     if ws[idx] == BTI_C_INSN and ws[idx + 1] == SCS_SAVE_INSN:
         return idx
+    if ws[idx] == PACIASP_INSN:
+        for k in range(idx + 1, min(idx + 1 + PAC_ENTRY_LOOKBACK, n)):
+            if ws[k] == SCS_SAVE_INSN:
+                return idx if _scs_fn_entry(ws, k) == idx else None
     if _is_plain_fn_start(ws, idx):
         return idx
     return None
@@ -601,9 +642,10 @@ def find_mode_change_fn_by_shape(ws, vaddr):
         if not has_cbz:
             continue
 
+        entry = _scs_fn_entry(ws, prologue)
         if match is None:
-            match, n_matches = prologue, 1
-        elif prologue != match:
+            match, n_matches = entry, 1
+        elif entry != match:
             n_matches += 1
 
     if n_matches != 1:
@@ -659,6 +701,8 @@ def verify(path):
         print(f"             first 4 insns: {' '.join(first4)}")
         if ws[fn_idx] == SCS_SAVE_INSN:
             print(f"             prologue: SCS_SAVE (standard)")
+        elif ws[fn_idx] == PACIASP_INSN:
+            print(f"             prologue: PACIASP before SCS_SAVE")
         elif (ws[fn_idx] & ADRP_MASK) == ADRP_VAL:
             print(f"             prologue: ADRP x{ws[fn_idx] & 0x1f} (Samsung-style early-exit preamble)")
     elif (setter_va := find_bond_fn_by_setter_shape(ws, vaddr)) is not None:

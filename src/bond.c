@@ -89,13 +89,13 @@ static void hook_bond(const void *bd_addr, uint32_t bond_type)
 }
 
 /*
- * Decode ADRP+ADD pair at instruction `a` to a runtime pointer.
+ * Decode the ADRP at `a` and its matching ADD at `add` to a runtime pointer.
  *
  * ADRP imm21 = (immhi[18:0] << 2) | immlo[1:0]   from bits [23:5] and [30:29]
  * page_off   = SignExtend(imm21, 21) << 12
  * result     = (PC_of_ADRP & ~0xFFF) + page_off + ADD_imm12
  */
-static volatile uint8_t *decode_adrp_add(const uint32_t *a)
+static volatile uint8_t *decode_adrp_add(const uint32_t *a, const uint32_t *add)
 {
     uint32_t immlo    = (*a >> 29) & 0x3u;
     uint32_t immhi    = (*a >> 5)  & 0x7FFFFu;
@@ -103,11 +103,28 @@ static volatile uint8_t *decode_adrp_add(const uint32_t *a)
     int64_t  page_off = (int64_t)((int32_t)(imm21 << 11) >> 11) << 12;
     uintptr_t page    = ((uintptr_t)a & ~(uintptr_t)0xFFFu) + (uintptr_t)page_off;
 
-    uint32_t add_insn = *(a + 1);
+    uint32_t add_insn = *add;
     uint32_t imm12    = (add_insn >> 10) & 0xFFFu;
     if (add_insn & (1u << 22)) imm12 <<= 12;  /* LSL #12 shift */
 
     return (volatile uint8_t *)(page + imm12);
+}
+
+/*
+ * Finds the ADD Xd,Xd,#imm completing the ADRP Xd at `a`. The compiler may
+ * schedule a few unrelated instructions in between; the first one naming Xd
+ * as its destination must be that ADD, otherwise the pair is rejected.
+ */
+#define ADRP_ADD_MAX_GAP 4
+static const uint32_t *find_adrp_add(const uint32_t *a, const uint32_t *limit)
+{
+    uint32_t rd = ADRP_RD(*a);
+    for (const uint32_t *q = a + 1; q <= a + ADRP_ADD_MAX_GAP && q < limit; q++) {
+        if ((*q & BL_INSN_MASK) == BL_INSN_VAL) return NULL;
+        if ((*q & 0x1Fu) != rd) continue;
+        return ((*q & ADD_IMM_MASK) == ADD_IMM_VAL && ((*q >> 5) & 0x1Fu) == rd) ? q : NULL;
+    }
+    return NULL;
 }
 
 /* True if register `rn` is ever the destination of an ADRP within
@@ -198,13 +215,14 @@ static uint8_t *find_bond_fn(const char *libname)
              * otherwise this ADRP+ADD isn't the pair feeding that STRB. */
             uint32_t *adrp_lo = (q > p + 16) ? q - 16 : p;
             volatile uint8_t *cand = NULL;
-            for (uint32_t *a = adrp_lo; a + 1 < q; a++) {
+            for (uint32_t *a = adrp_lo; a < strb_insn; a++) {
                 if ((*a & ADRP_MASK) != ADRP_VAL) continue;
-                if ((*(a + 1) & ADD_IMM_MASK) != ADD_IMM_VAL) continue;
                 if (ADRP_RD(*a) != STRB_RN(*strb_insn)) continue;
+                const uint32_t *add = find_adrp_add(a, strb_insn);
+                if (!add) continue;
                 /* The STRB may address a field inside the struct
                  * (pairing_cb.bond_type at +imm12), not its base. */
-                cand = decode_adrp_add(a) + ((*strb_insn >> 10) & 0xFFFu);
+                cand = decode_adrp_add(a, add) + ((*strb_insn >> 10) & 0xFFFu);
                 break;
             }
 

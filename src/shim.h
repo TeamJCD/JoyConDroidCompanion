@@ -49,6 +49,31 @@ static inline int is_plain_fn_start(const uint32_t *p)
     return insn_is_terminator(p[-1]) && insn_is_frame_prologue(p[0]);
 }
 
+/*
+ * Entry point of the function whose SCS_SAVE is at `scs`.
+ *
+ * Stacks built with pointer authentication place PACIASP either after
+ * SCS_SAVE or before it, optionally with the stack allocation in between
+ * (PACIASP; SUB SP / STP ..,[SP,#-n]!; SCS_SAVE). In the latter case SCS_SAVE
+ * is not the entry: hooking there makes the orig stub skip PACIASP, and the
+ * epilogue's AUTIASP then faults (SIGILL) on the unsigned return address.
+ * Mirrored in scripts/verify_hooks.py.
+ */
+#define PACIASP_INSN       0xd503233fu
+#define PAC_ENTRY_LOOKBACK 4
+
+static inline uint32_t *scs_fn_entry(uint32_t *scs, const uint32_t *start)
+{
+    uint32_t *p = scs;
+    for (int i = 0; i < PAC_ENTRY_LOOKBACK && p > start; i++) {
+        p--;
+        if (*p == PACIASP_INSN) return p;
+        if (insn_is_terminator(*p) || (*p & 0xFC000000u) == 0x94000000u) /* BL */
+            break;
+    }
+    return scs;
+}
+
 /* Follow a CFI jump-table slot (single B) to the real body, staying in range. */
 static inline uint32_t *resolve_cfi_slot(uint32_t *p, uint32_t *start, uint32_t *end)
 {

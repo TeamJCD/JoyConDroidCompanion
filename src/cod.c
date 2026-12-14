@@ -187,12 +187,16 @@ int install_cod_hook(const char *libname)
         }
         if (dup) continue;
 
+        /* `fn` stays the scan anchor; hook the real entry, which may be a
+         * PACIASP ahead of SCS_SAVE. */
+        uint8_t *entry = plain ? fn : (uint8_t *)scs_fn_entry((uint32_t *)fn, exec);
+
         if (cod_fn_takes_ptr_arg((uint32_t *)fn, end, plain)) {
             if (n_ptr >= MAX_COD_PTR_HOOKS) continue;
             seen_fns[n_seen++] = fn;
-            LOGI("find_cod: fn=%p (+%u bytes to MOVZ) [pointer-arg variant]", fn,
-                 (unsigned)((p - (uint32_t *)fn) * 4));
-            install_hook(fn, (void *)g_hook_ptr_fns[n_ptr],
+            LOGI("find_cod: fn=%p (+%u bytes to MOVZ) [pointer-arg variant]", entry,
+                 (unsigned)((p - (uint32_t *)entry) * 4));
+            install_hook(entry, (void *)g_hook_ptr_fns[n_ptr],
                          (void **)&g_orig_ptr_stubs[n_ptr]);
             n_ptr++;
             continue;
@@ -211,10 +215,10 @@ int install_cod_hook(const char *libname)
 
         if (n_raw >= MAX_COD_HOOKS) continue;
         seen_fns[n_seen++] = fn;
-        LOGI("find_cod: fn=%p (+%u bytes to MOVZ)", fn,
-             (unsigned)((p - (uint32_t *)fn) * 4));
+        LOGI("find_cod: fn=%p (+%u bytes to MOVZ)", entry,
+             (unsigned)((p - (uint32_t *)entry) * 4));
 
-        install_hook(fn, (void *)g_hook_fns[n_raw],
+        install_hook(entry, (void *)g_hook_fns[n_raw],
                      (void **)&g_orig_stubs[n_raw]);
         n_raw++;
     }

@@ -26,8 +26,8 @@
  * through MOV, and treating any BL as clobbering w0-3 per AAPCS64
  * caller-saved semantics — until it finds a BL/B where w0=status, w1=handle,
  * w2=mode, w3=interval lands on a target beginning with the shim's
- * SCS_SAVE prologue (optionally preceded by a BTI landing pad, seen on
- * newer builds).
+ * SCS_SAVE prologue (optionally preceded by a BTI landing pad or PACIASP,
+ * seen on newer builds).
  *
  * Verified 2026-08-20 against all 5 reference libraries: unique, exact match
  * (cross-checked against .gnu_debugdata symbols) on Sony XZ2 Compact,
@@ -135,8 +135,8 @@ static void hook_mode_change(uint32_t status, uint32_t handle, uint32_t mode, ui
 /*
  * Returns the hookable body for a call target, or NULL. Follows a CFI
  * jump-table slot (never hook the slot itself — the trampoline would
- * overwrite its neighbours) and accepts an SCS(+BTI) prologue or, on stacks
- * without SCS, a plain frame-setup prologue.
+ * overwrite its neighbours) and accepts an SCS prologue (optionally preceded by
+ * BTI or PACIASP) or, on stacks without SCS, a plain frame-setup prologue.
  */
 static uint32_t *resolve_target(uint32_t *tgt, uint32_t *exec, uint32_t *end)
 {
@@ -144,6 +144,11 @@ static uint32_t *resolve_target(uint32_t *tgt, uint32_t *exec, uint32_t *end)
     if (tgt <= exec || tgt + 1 >= end) return NULL;
     if (*tgt == SCS_SAVE_INSN) return tgt;
     if (*tgt == BTI_C_INSN && *(tgt + 1) == SCS_SAVE_INSN) return tgt;
+    if (*tgt == PACIASP_INSN) {
+        for (uint32_t *q = tgt + 1; q <= tgt + PAC_ENTRY_LOOKBACK && q < end; q++)
+            if (*q == SCS_SAVE_INSN)
+                return scs_fn_entry(q, exec) == tgt ? tgt : NULL;
+    }
     if (is_plain_fn_start(tgt)) return tgt;
     return NULL;
 }

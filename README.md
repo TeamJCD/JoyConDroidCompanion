@@ -76,6 +76,12 @@ unconditional branch, `RET` or padding, and always follow a slot to the real
 function body before hooking — patching the slot itself would overwrite its
 neighbours.
 
+On stacks built with pointer authentication (PAC), `PACIASP` may come before
+`SCS_SAVE` instead of after it (e.g. AYN Thor, Android 13). The scanners then
+treat the `PACIASP` as the function start. Hooking at `SCS_SAVE` would skip
+signing the return address, and the Bluetooth process would crash with `SIGILL`
+when the function returns.
+
 A separate JNI library (`libjoycondroid_jni.so`) is deployed into the Joy-Con Droid
 app directory. It provides `getBluetoothAddressNative`, which reads the host Bluetooth
 MAC address from `/dev/btaddr` — a value otherwise unavailable to non-system apps on
@@ -268,7 +274,8 @@ python3 scripts/verify_hooks.py
 ```
 
 For each library the script reports the function address found, the
-`bond_type_ptr` location, the struct field offsets, and the prologue type:
+`bond_type_ptr` location, the struct field offsets, and the prologue type
+(`SCS_SAVE (standard)`, `PACIASP before SCS_SAVE`, or Samsung's `ADRP` preamble):
 
 ```
 ======================================================================

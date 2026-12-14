@@ -156,7 +156,7 @@ static uint8_t *find_bond_fn_by_setter_shape(const char *libname)
         uint8_t *cand = check_candidate(p, end);
         if (!cand) continue;
         n_matches++;
-        if (n_matches == 1) match = cand;
+        if (n_matches == 1) match = (uint8_t *)scs_fn_entry((uint32_t *)cand, exec);
         else LOGI("find_bond_fn_by_setter_shape: additional candidate @ %p (ambiguous)", (void *)cand);
     }
 

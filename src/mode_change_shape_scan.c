@@ -11,7 +11,7 @@
  * Samsung A05 libraries via .gnu_debugdata, 2026-08-20):
  *
  *   btm_pm_proc_mode_change(status, handle, mode, interval):
- *     <SCS_SAVE prologue, optionally preceded by a BTI landing pad>
+ *     <SCS_SAVE prologue, optionally preceded by a BTI landing pad or PACIASP>
  *     <register spill, stack canary setup>
  *     adrp x8, ...
  *     ldr  x9, [x8, #imm]   ; load some pm-control-block global pointer
@@ -136,7 +136,7 @@ static uint8_t *find_mode_change_fn_by_shape(const char *libname)
         }
         if (!has_cbz) continue;
 
-        uint8_t *cand = (uint8_t *)prologue;
+        uint8_t *cand = (uint8_t *)scs_fn_entry(prologue, exec);
         if (!match) {
             match = cand;
             n_matches = 1;
