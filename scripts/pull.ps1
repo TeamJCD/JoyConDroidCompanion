@@ -19,23 +19,26 @@ if (-not $Manufacturer -or -not $Model) {
 # *_orig.so in the same directory. libbluetooth.so (non-APEX /system stack)
 # is never replaced — the module swaps libbluetooth_jni.so, the hook targets
 # live in libbluetooth.so — so it has no _orig variant.
+# On QTI split-stack devices the hook targets live in libbluetooth_qti.so; the
+# libbluetooth_qti_jni.so the module replaces is only a thin JNI wrapper, so it
+# is listed after the stack library, as a last resort.
 $Candidates = @(
     "/apex/com.android.btservices/lib64/libbluetooth_jni_orig.so",
     "/apex/com.android.btservices/lib64/libbluetooth_jni.so",
     "/apex/com.android.bt/lib64/libbluetooth_jni_orig.so",
     "/apex/com.android.bt/lib64/libbluetooth_jni.so",
-    "/vendor/lib64/libbluetooth_qti_jni_orig.so",
-    "/vendor/lib64/libbluetooth_qti_jni.so",
-    "/system/lib64/libbluetooth_qti_jni_orig.so",
-    "/system/lib64/libbluetooth_qti_jni.so",
-    "/system/system_ext/lib64/libbluetooth_qti_jni_orig.so",
-    "/system/system_ext/lib64/libbluetooth_qti_jni.so",
     "/vendor/lib64/libbluetooth_qti_orig.so",
     "/vendor/lib64/libbluetooth_qti.so",
     "/system/lib64/libbluetooth_qti_orig.so",
     "/system/lib64/libbluetooth_qti.so",
     "/system/system_ext/lib64/libbluetooth_qti_orig.so",
     "/system/system_ext/lib64/libbluetooth_qti.so",
+    "/vendor/lib64/libbluetooth_qti_jni_orig.so",
+    "/vendor/lib64/libbluetooth_qti_jni.so",
+    "/system/lib64/libbluetooth_qti_jni_orig.so",
+    "/system/lib64/libbluetooth_qti_jni.so",
+    "/system/system_ext/lib64/libbluetooth_qti_jni_orig.so",
+    "/system/system_ext/lib64/libbluetooth_qti_jni.so",
     "/system/lib64/libbluetooth.so"
 )
 
