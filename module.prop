@@ -1,7 +1,7 @@
 id=JoyConDroidCompanion
 name=Joy-Con Droid Companion
-version=1.2.0
-versionCode=56
+version=1.2.1
+versionCode=60
 author=TeamJCD
 description=Companion module for Joy-Con Droid
 updateJson=https://raw.githubusercontent.com/TeamJCD/JoyConDroidCompanion/main/update.json
